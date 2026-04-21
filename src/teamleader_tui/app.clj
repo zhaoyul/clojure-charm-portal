@@ -9,14 +9,17 @@
    [charm.style.core :as style]
    [clojure.string :as str]
    [teamleader-tui.agent :as agent]
+   [teamleader-tui.cloud :as cloud]
    [teamleader-tui.storage :as storage]))
 
 (def default-projects
-  [{:id "proj-a" :name "Project A"}
-   {:id "proj-b" :name "Project B"}
-   {:id "proj-c" :name "Project C"}])
+  [{:id "proj-a" :name "项目A"}
+   {:id "proj-b" :name "项目B"}
+   {:id "proj-c" :name "项目C"}])
 
 (def poll-interval-ms 5000)
+(def detail-scroll-step 4)
+(def pages [:dashboard :ask :jobs :answers])
 
 (def title-style
   (style/style :fg style/cyan :bold true))
@@ -30,24 +33,41 @@
 (def value-style
   (style/style :fg style/white))
 
+(def accent-style
+  (style/style :fg style/green :bold true))
+
+(def warning-style
+  (style/style :fg style/yellow :bold true))
+
 (def help-bindings
   (help/from-pairs
-   "j/k" "move"
-   "Enter/t" "ask status"
-   "p" "ask progress"
-   "b" "ask blockers"
-   "n" "ask next step"
-   "r" "refresh selected"
-   "a" "refresh all"
-   "?" "toggle help"
-   "q" "quit"))
+   "tab" "切换页面"
+   "esc" "返回仪表盘"
+   "Enter/t" "询问状态"
+   "p" "询问进度"
+   "b" "询问阻塞"
+   "n" "询问下一步"
+   "r" "刷新所选项目"
+   "a" "刷新全部项目"
+   "pgup/pgdown" "滚动详情"
+   "ctrl+u/d" "滚动详情"
+   "?" "切换帮助"
+   "q" "退出"))
+
+(defn- page-label [page]
+  (case page
+    :dashboard "仪表盘"
+    :ask "云端提问"
+    :jobs "云端任务"
+    :answers "远端回答"
+    (name page)))
 
 (defn- base-project [p]
   (merge {:status :unknown
           :progress 0
-          :summary "No updates yet"
+          :summary "暂无更新"
           :risk nil
-          :next-step "Waiting for first update"
+          :next-step "等待首次更新"
           :last-updated nil
           :latest-question nil
           :latest-response nil}
@@ -57,7 +77,15 @@
   (mapv #(get-in state [:projects %]) (:order state)))
 
 (defn- status-label [status]
-  (name (or status :unknown)))
+  (case (or status :unknown)
+    :done "完成"
+    :blocked "阻塞"
+    :error "错误"
+    :running "进行中"
+    :review "评审中"
+    :planning "规划中"
+    :unknown "未知"
+    (name (or status :unknown))))
 
 (defn- status-icon [status]
   (case status
@@ -84,8 +112,12 @@
                   (truncate (or (:summary project) "") 28))
    :data (:id project)})
 
-(defn- list-height [term-height]
-  (max 6 (- term-height 10)))
+(declare wide-layout?)
+
+(defn- list-height [term-width term-height]
+  (if (wide-layout? term-width)
+    (max 7 (- term-height 12))
+    (max 7 (quot (max 0 (- term-height 14)) 2))))
 
 (defn- left-width [term-width]
   (max 36 (min 60 (quot term-width 2))))
@@ -93,11 +125,26 @@
 (defn- details-width [term-width]
   (max 28 (- term-width (left-width term-width) 4)))
 
+(defn- list-width [term-width]
+  (if (wide-layout? term-width)
+    (left-width term-width)
+    (max 24 (- term-width 4))))
+
 (defn- wide-layout? [term-width]
   (>= term-width 100))
 
 (defn- help-width [term-width]
   (max 40 (min 90 (- term-width 6))))
+
+(defn- detail-width [term-width]
+  (if (wide-layout? term-width)
+    (details-width term-width)
+    (max 32 (- term-width 4))))
+
+(defn- detail-height [term-width term-height]
+  (if (wide-layout? term-width)
+    (list-height term-width term-height)
+    (max 8 (- term-height (list-height term-width term-height) 14))))
 
 (defn- wrap-text [text width]
   (let [width (max 1 width)]
@@ -117,10 +164,11 @@
                         (recur words "" (cond-> acc (not (str/blank? line)) (conj line)))))))))
             (str/split (str text) #"\n"))))
 
-(defn- make-list [state]
+(defn- make-project-list [state]
   (item-list/item-list (mapv project->item (ordered-projects state))
-                       :height (list-height (:term-height state))
-                       :width (left-width (:term-width state))
+                       :height (list-height (:term-width state) (:term-height state))
+                       :width (list-width (:term-width state))
+                       :title "项目"
                        :cursor (:selected-idx state)
                        :cursor-prefix "> "
                        :item-prefix "  "))
@@ -132,7 +180,13 @@
   (some-> (selected-project-id state) (:projects state)))
 
 (defn- append-event [state event]
-  (update state :events (fn [xs] (->> (conj (vec xs) event) (take-last 12) vec))))
+  (update state :events (fn [xs] (->> (conj (vec xs) event) (take-last 30) vec))))
+
+(defn- append-request [state request]
+  (update state :requests (fn [xs] (->> (conj (vec xs) request) (take-last 40) vec))))
+
+(defn- append-answer [state answer]
+  (update state :answers (fn [xs] (->> (conj (vec xs) answer) (take-last 40) vec))))
 
 (defn- format-timestamp [d]
   (when d
@@ -149,12 +203,17 @@
      :term-width 120
      :term-height 32
      :show-full-help? false
+     :detail-scroll 0
+     :page :dashboard
+     :ask-text ""
+     :requests []
+     :answers []
      :events []
      :poll-interval-ms poll-interval-ms
      :help (help/help help-bindings :width (help-width 120))}))
 
 (defn- rebuild-list [state]
-  (assoc state :project-list (make-list state)))
+  (assoc state :project-list (make-project-list state)))
 
 (defn- project-refresh-cmd [teamleader-agent project-id delay-ms]
   (program/cmd
@@ -182,28 +241,28 @@
   (when-let [project-id (selected-project-id state)]
     (project-refresh-cmd teamleader-agent project-id 0)))
 
-(defn- detail-lines [state]
+(defn- detail-content-lines [state]
   (if-let [project (selected-project state)]
     (let [events (->> (:events state)
                       (filter #(= (:project-id %) (:id project)))
-                      (take-last 4))]
+                      (take-last 5))]
       [(style/render title-style (:name project))
        (style/render subtitle-style (:id project))
        ""
-       (str (style/render label-style "Status: ")
+       (str (style/render label-style "状态：")
             (style/render value-style (status-label (:status project))))
-       (str (style/render label-style "Progress: ")
+       (str (style/render label-style "进度：")
             (style/render value-style (str (or (:progress project) 0) "%")))
-       (str (style/render label-style "Summary: ")
+       (str (style/render label-style "摘要：")
             (style/render value-style (or (:summary project) "")))
-       (str (style/render label-style "Risk: ")
-            (style/render value-style (or (:risk project) "none")))
-       (str (style/render label-style "Next step: ")
+       (str (style/render label-style "风险：")
+            (style/render value-style (or (:risk project) "无")))
+       (str (style/render label-style "下一步：")
             (style/render value-style (or (:next-step project) "")))
-       (str (style/render label-style "Updated: ")
-            (style/render value-style (or (format-timestamp (:last-updated project)) "never")))
+       (str (style/render label-style "更新时间：")
+            (style/render value-style (or (format-timestamp (:last-updated project)) "未更新")))
        ""
-       (style/render title-style "Recent agent replies")
+       (style/render title-style "最近回复")
        (if (seq events)
          (str/join "\n"
                    (map (fn [e]
@@ -211,28 +270,43 @@
                                 resp (or (get-in e [:payload :reply])
                                          (get-in e [:payload :summary])
                                          "")]
-                            (str "- [" kind "] " (truncate resp 70))))
+                            (str "- [" kind "] " (truncate resp 76))))
                         events))
-         (style/render subtitle-style "No recent interaction yet"))])
-    [(style/render title-style "No project selected")] ))
+         (style/render subtitle-style "暂无最近交互"))])
+    [(style/render title-style "未选择项目")] ))
 
-(defn- detail-panel [state]
-  (let [width (details-width (:term-width state))
-        content (str/join "\n" (detail-lines state))
+(defn- scroll-lines [lines offset height]
+  (let [lines (vec lines)
+        total (count lines)
+        offset (max 0 (min offset (max 0 (- total height))))
+        visible (subvec lines offset (min total (+ offset height)))
+        top? (zero? offset)
+        bottom? (< (+ offset height) total)]
+    {:lines visible
+     :offset offset
+     :total total
+     :top? top?
+     :bottom? bottom?}))
+
+(defn- render-detail-panel [state width height]
+  (let [body-width (max 24 (- width 4))
+        rendered (mapcat #(wrap-text % body-width) (detail-content-lines state))
+        {:keys [lines offset total top? bottom?]} (scroll-lines rendered (:detail-scroll state) height)
+        header (format "详情%s"
+                       (cond
+                         (and top? bottom?) ""
+                         top? (format "  ↓ 还有 %d 行" (max 0 (- total height)))
+                         bottom? (format "  ↑ 已上 %d 行" offset)
+                         :else (format "  ↑%d ↓%d" offset (max 0 (- total (+ offset height))))))
+        content-lines (concat [(style/render subtitle-style header)
+                               ""]
+                              lines
+                              (when bottom? [(style/render subtitle-style "▼ 还有更多")]))
         panel-style (style/style :border border/rounded
                                  :border-fg 240
                                  :padding [0 1]
                                  :width width)]
-    (style/render panel-style content)))
-
-(defn- stacked-detail-panel [state]
-  (let [width (max 40 (- (:term-width state) 4))
-        content (str/join "\n" (mapcat #(wrap-text % (max 24 (- width 4))) (detail-lines state)))
-        panel-style (style/style :border border/rounded
-                                 :border-fg 240
-                                 :padding [0 1]
-                                 :width width)]
-    (style/render panel-style content)))
+    (style/render panel-style (str/join "\n" content-lines))))
 
 (defn- two-columns [left right left-width height]
   (let [left-lines (str/split-lines left)
@@ -243,53 +317,194 @@
                    (nth right-lines i "")))]
     (str/join "\n" (map row (range height)))))
 
-(defn- header [state]
+(defn- summary-line [state]
   (let [projects (ordered-projects state)
         counts (reduce (fn [m p]
                          (update m (keyword (status-label (:status p))) (fnil inc 0)))
                        {:running 0 :blocked 0 :done 0 :error 0 :review 0 :planning 0 :unknown 0}
                        projects)
         selected (selected-project state)]
-    (str (style/render title-style "Teamleader Monitor")
-         "\n"
-         (style/render subtitle-style
-                       (format "%d projects | running %d | blocked %d | done %d | errors %d%s"
-                               (count projects)
-                               (get counts :running 0)
-                               (get counts :blocked 0)
-                               (get counts :done 0)
-                               (get counts :error 0)
-                               (if selected
-                                 (str " | selected " (:name selected))
-                                 "")))
-         "\n\n")))
+    (style/render subtitle-style
+                  (format "%s | %d 个项目 | 进行中 %d | 阻塞 %d | 完成 %d | 错误 %d%s"
+                          (page-label (:page state))
+                          (count projects)
+                          (get counts :running 0)
+                          (get counts :blocked 0)
+                          (get counts :done 0)
+                          (get counts :error 0)
+                          (if selected
+                            (str " | 当前选中 " (:name selected))
+                            "")))))
 
-(defn- stacked-view [state]
-  (let [list-view (item-list/list-view (:project-list state))
-        detail-view (stacked-detail-panel state)]
-    (str list-view
+(defn- page-tabs [state]
+  (str/join
+   "  "
+   (map (fn [page]
+          (if (= page (:page state))
+            (style/render title-style (str "[" (page-label page) "]"))
+            (style/render subtitle-style (page-label page))))
+        pages)))
+
+(defn- dashboard-view [state]
+  (if (wide-layout? (:term-width state))
+    (let [left (item-list/list-view (:project-list state))
+          right (render-detail-panel state (details-width (:term-width state))
+                                      (detail-height (:term-width state) (:term-height state)))
+          left-w (left-width (:term-width state))
+          content-h (max 10 (- (:term-height state) 10))]
+      (two-columns left right left-w content-h))
+    (let [left (item-list/list-view (:project-list state))
+          right (render-detail-panel state (detail-width (:term-width state))
+                                      (detail-height (:term-width state) (:term-height state)))]
+      (str left
+           "\n\n"
+           right))))
+
+(defn- request-status-label [status]
+  (case status
+    :queued "排队中"
+    :done "已完成"
+    :error "出错"
+    :running "进行中"
+    (name status)))
+
+(defn- request->line [r]
+  (let [status (request-status-label (:status r))
+        project (or (:project-name r) (some-> (:project-id r) str))
+        prompt (truncate (:prompt r) 60)
+        reply (truncate (or (:reply r) "等待远端回答") 68)]
+    (str (format "[%s] %s" status (or project "全局"))
+         "\n  问题：" prompt
+         "\n  回答：" reply
+         (when-let [ts (or (:completed-at r) (:submitted-at r))]
+           (str "\n  时间：" (format-timestamp ts))))))
+
+(defn- answer->line [a]
+  (let [project (or (:project-name a) (some-> (:project-id a) str))]
+    (str (format "%s  %s" (or project "全局") (or (format-timestamp (:timestamp a)) ""))
+         "\n  问题：" (truncate (:prompt a) 70)
+         "\n  回答：" (truncate (:reply a) 90))))
+
+(defn- request-feed [state]
+  (let [requests (take 8 (reverse (:requests state)))]
+    (if (seq requests)
+      (str/join "\n\n" (map request->line requests))
+      (style/render subtitle-style "暂无云端任务"))))
+
+(defn- answer-feed [state]
+  (let [answers (take 8 (reverse (:answers state)))]
+    (if (seq answers)
+      (str/join "\n\n" (map answer->line answers))
+      (style/render subtitle-style "暂无远端回答"))))
+
+(defn- page-panel [title body width]
+  (let [panel-style (style/style :border border/rounded
+                                 :border-fg 240
+                                 :padding [0 1]
+                                 :width width)]
+    (style/render panel-style
+                  (str (style/render title-style title)
+                       "\n\n"
+                       body))))
+
+(defn- ask-view [state]
+  (let [width (max 48 (- (:term-width state) 4))
+        prompt (or (:ask-text state) "")
+        selected (selected-project state)
+        selected-name (or (:name selected) "未选择项目")
+        instructions (str (style/render label-style "输入问题并按 Enter 提交到云端调度器。")
+                          "\n"
+                          (style/render subtitle-style
+                                        (str "目标：" selected-name " | Esc 返回仪表盘 | Tab 切换页面 | Ctrl+U 清空输入")))
+        input-line (str (style/render accent-style "> ")
+                        (if (str/blank? prompt)
+                          (style/render subtitle-style "请输入你要问云端调度器的问题……")
+                          prompt))
+        recent (->> (:requests state)
+                    reverse
+                    (take 4)
+                    (map request->line)
+                    (str/join "\n\n"))
+        recent-body (if (str/blank? recent)
+                      (style/render subtitle-style "暂无已提交请求")
+                      recent)]
+    (str (page-panel "向云端调度器提问"
+                     (str instructions
+                          "\n\n"
+                          (style/render label-style "问题：")
+                          "\n"
+                          input-line)
+                     width)
          "\n\n"
-         detail-view)))
+         (page-panel "最近提交" recent-body width))))
 
-(defn- wide-view [state]
-  (let [left (item-list/list-view (:project-list state))
-        right (detail-panel state)
-        left-w (left-width (:term-width state))
-        content-h (max 10 (- (:term-height state) 10))]
-    (two-columns left right left-w content-h)))
+(defn- jobs-view [state]
+  (let [width (max 48 (- (:term-width state) 4))]
+    (str (page-panel "云端任务"
+                     (str (style/render label-style
+                                        (format "%d 个请求已排队或完成" (count (:requests state))))
+                          "\n\n"
+                          (request-feed state))
+                     width)
+         "\n\n"
+         (page-panel "页面说明"
+                     (str (style/render subtitle-style
+                                        "每个请求都会发送到调度器，随后以远端回答的形式返回。")
+                          "\n"
+                          (style/render subtitle-style
+                                        "这里模拟了一个由大模型服务支持的云端调度器。"))
+                     width))))
+
+(defn- answers-view [state]
+  (let [width (max 48 (- (:term-width state) 4))]
+    (str (page-panel "远端回答"
+                     (str (style/render label-style
+                                        (format "%d 条回答来自远端模型" (count (:answers state))))
+                          "\n\n"
+                          (answer-feed state))
+                     width)
+         "\n\n"
+         (page-panel "远端行为"
+                     (str (style/render subtitle-style
+                                        "云端调度器接收问题，异步等待后，再返回远端代理的回答。")
+                          "\n"
+                          (style/render subtitle-style
+                                        "在真实部署中，这里会调用你的后端服务，而不是本地模拟器。"))
+                     width))))
+
+(defn- main-body [state]
+  (case (:page state)
+    :dashboard (dashboard-view state)
+    :ask (ask-view state)
+    :jobs (jobs-view state)
+    :answers (answers-view state)
+    (dashboard-view state)))
+
+(defn- count-lines [s]
+  (count (str/split-lines (str s))))
 
 (defn view [state]
-  (let [layout (if (wide-layout? (:term-width state))
-                 (wide-view state)
-                 (stacked-view state))
-        help-view (if (:show-full-help? state)
-                    (str "\n" (style/render title-style "Keyboard shortcuts") "\n"
+  (let [help-view (if (:show-full-help? state)
+                    (str "\n" (style/render title-style "键盘快捷键") "\n"
                          (help/full-help-view (:help state)))
-                    (help/short-help-view (:help state)))]
-    (str (header state)
-         layout
+                    (help/short-help-view (:help state)))
+        body (main-body state)
+        footer (str (page-tabs state)
+                    "\n"
+                    help-view)
+        used-lines (+ (count-lines (summary-line state))
+                       2
+                       (count-lines body)
+                       2
+                       (count-lines footer))
+        padding-lines (max 0 (- (:term-height state) used-lines))]
+    (str (summary-line state)
          "\n\n"
-         help-view)))
+         body
+         (when (pos? padding-lines)
+           (str "\n" (str/join "\n" (repeat padding-lines ""))))
+         "\n\n"
+         footer)))
 
 (defn- on-project-updated [teamleader-agent state {:keys [project-id payload]}]
   (let [project (merge (get-in state [:projects project-id] {:id project-id}) payload)
@@ -317,12 +532,111 @@
          rebuild-list)
      nil]))
 
+(defn- on-scheduler-request-submitted [state {:keys [request]}]
+  [(-> state
+       (append-request request)
+       (append-event {:type :scheduler-request
+                      :project-id (:project-id request)
+                      :kind (:kind request)
+                      :prompt (:prompt request)
+                      :payload request})
+       (assoc :page :answers)
+       (assoc :ask-text "")
+       (assoc :detail-scroll 0))
+   nil])
+
+(defn- on-scheduler-response-received [state {:keys [request-id project-id prompt reply timestamp source delay-ms]}]
+  (let [answer {:id request-id
+                :project-id project-id
+                :project-name (some-> (get-in state [:projects project-id]) :name)
+                :prompt prompt
+                :reply reply
+                :timestamp timestamp
+                :source source
+                :delay-ms delay-ms}
+        state (-> state
+                  (update :requests (fn [rs]
+                                      (mapv (fn [r]
+                                              (if (= (:id r) request-id)
+                                                (-> r
+                                                    (assoc :status :done)
+                                                    (assoc :reply reply)
+                                                    (assoc :completed-at timestamp))
+                                                r))
+                                            rs)))
+                  (append-answer answer)
+                  (append-event {:type :scheduler-response
+                                 :project-id project-id
+                                 :kind :remote-answer
+                                 :prompt prompt
+                                 :payload answer}))]
+    [(if project-id
+       (let [project (-> (get-in state [:projects project-id] {:id project-id})
+                         (assoc :latest-question prompt)
+                         (assoc :latest-response reply)
+                         (assoc :last-updated timestamp))]
+         (assoc-in state [:projects project-id] project))
+       state)
+     nil]))
+
 (defn- on-list-message [state msg]
-  (let [[new-list cmd] (item-list/list-update (:project-list state) msg)]
+  (let [[new-list cmd] (item-list/list-update (:project-list state) msg)
+        new-selected (item-list/selected-index new-list)]
     [(-> state
          (assoc :project-list new-list)
-         (assoc :selected-idx (item-list/selected-index new-list)))
+         (assoc :selected-idx new-selected)
+         (cond-> (not= new-selected (:selected-idx state))
+           (assoc :detail-scroll 0)))
      cmd]))
+
+(defn- next-page [page]
+  (let [idx (.indexOf ^java.util.List pages page)]
+    (nth pages (mod (inc (max 0 idx)) (count pages)))))
+
+(defn- prev-page [page]
+  (let [idx (.indexOf ^java.util.List pages page)]
+    (nth pages (mod (dec (max 0 idx)) (count pages)))))
+
+(defn- ask-input-ch [msg]
+  (when (and (msg/key-press? msg)
+           (string? (:key msg))
+           (= 1 (count (:key msg)))
+           (not (:ctrl msg))
+           (not (:alt msg)))
+    (:key msg)))
+
+(defn- ask-submit [teamleader-agent state]
+  (let [prompt (str/trim (:ask-text state))]
+    (if (str/blank? prompt)
+      [state nil]
+      (let [project (selected-project state)
+            context {:project-id (:id project)
+                     :project-name (:name project)}]
+        [(-> state
+             (assoc :ask-text "")
+             (assoc :detail-scroll 0))
+         (cloud/submit-question-cmd teamleader-agent context prompt :freeform)]))))
+
+(defn- clear-ask [state]
+  (assoc state :ask-text ""))
+
+(defn- update-ask-buffer [state f]
+  (update state :ask-text (fn [s] (f (or s "")))))
+
+(defn- detail-scroll [state delta]
+  (let [width (detail-width (:term-width state))
+        height (detail-height (:term-width state) (:term-height state))
+        rendered-count (count (mapcat #(wrap-text % (max 24 (- width 4))) (detail-content-lines state)))
+        max-offset (max 0 (- rendered-count height))]
+    (update state :detail-scroll (fn [offset]
+                                   (-> (+ (or offset 0) delta)
+                                       (max 0)
+                                       (min max-offset))))))
+
+(defn- switch-page [state page]
+  (-> state
+      (assoc :page page)
+      (assoc :detail-scroll 0)))
 
 (defn- update-fn [teamleader-agent state msg]
   (cond
@@ -331,13 +645,12 @@
     [state program/quit-cmd]
 
     (msg/window-size? msg)
-    [(let [state (-> state
-                     (assoc :term-width (:width msg)
-                            :term-height (:height msg)
-                            :help (help/help help-bindings
-                                             :width (help-width (:width msg))))
-                     rebuild-list)]
-       state)
+    [(-> state
+         (assoc :term-width (:width msg)
+                :term-height (:height msg)
+                :help (help/help help-bindings
+                                 :width (help-width (:width msg))))
+         rebuild-list)
      nil]
 
     (= :project-updated (:type msg))
@@ -346,53 +659,103 @@
     (= :project-asked (:type msg))
     (on-project-asked state msg)
 
+    (= :scheduler-request-submitted (:type msg))
+    (on-scheduler-request-submitted state msg)
+
+    (= :scheduler-response-received (:type msg))
+    (on-scheduler-response-received state msg)
+
     (msg/key-match? msg "?")
     [(update state :show-full-help? not) nil]
 
-    (or (msg/key-match? msg :up)
-        (msg/key-match? msg :down)
-        (msg/key-match? msg :left)
-        (msg/key-match? msg :right)
-        (msg/key-match? msg "j")
-        (msg/key-match? msg "k"))
+    (msg/key-match? msg "tab")
+    [(switch-page state (next-page (:page state))) nil]
+
+    (msg/key-match? msg "esc")
+    [(switch-page state :dashboard) nil]
+
+    (and (= :ask (:page state))
+         (or (msg/key-match? msg :enter)
+             (msg/key-match? msg "t")))
+    (ask-submit teamleader-agent state)
+
+    (and (= :ask (:page state))
+         (or (msg/key-match? msg :backspace)
+             (msg/key-match? msg "backspace")
+             (msg/key-match? msg "ctrl+h")
+             (msg/key-match? msg :delete)
+             (msg/key-match? msg "delete")))
+    [(update-ask-buffer state #(if (seq %) (subs % 0 (max 0 (dec (count %)))) %)) nil]
+
+    (and (= :ask (:page state))
+         (msg/key-match? msg "ctrl+u"))
+    [(clear-ask state) nil]
+
+    (and (= :ask (:page state))
+         (ask-input-ch msg))
+    [(update-ask-buffer state #(str % (ask-input-ch msg))) nil]
+
+    (or (msg/key-match? msg :pgup)
+        (msg/key-match? msg "pgup")
+        (msg/key-match? msg "ctrl+u"))
+    [(detail-scroll state (- detail-scroll-step)) nil]
+
+    (or (msg/key-match? msg :pgdown)
+        (msg/key-match? msg "pgdown")
+        (msg/key-match? msg "ctrl+d"))
+    [(detail-scroll state detail-scroll-step) nil]
+
+    (and (= :dashboard (:page state))
+         (or (msg/key-match? msg :up)
+             (msg/key-match? msg :down)
+             (msg/key-match? msg :left)
+             (msg/key-match? msg :right)
+             (msg/key-match? msg "j")
+             (msg/key-match? msg "k")))
     (on-list-message state msg)
 
-    (or (msg/key-match? msg :enter)
-        (msg/key-match? msg "t"))
+    (and (= :dashboard (:page state))
+         (or (msg/key-match? msg :enter)
+             (msg/key-match? msg "t")))
     [(assoc state :last-action :status)
      (when-let [project (selected-project state)]
        (project-ask-cmd teamleader-agent (:id project)
-                        (format "Give me the current status of %s. Include blockers and next step."
+                        (format "请给我 %s 的当前状态，并包含阻塞项和下一步。"
                                 (:name project))
                         :status))]
 
-    (msg/key-match? msg "p")
+    (and (= :dashboard (:page state))
+         (msg/key-match? msg "p"))
     [(assoc state :last-action :progress)
      (when-let [project (selected-project state)]
        (project-ask-cmd teamleader-agent (:id project)
-                        (format "Give me the current progress of %s in one short paragraph."
+                        (format "请用一小段话说明 %s 的当前进度。"
                                 (:name project))
                         :progress))]
 
-    (msg/key-match? msg "b")
+    (and (= :dashboard (:page state))
+         (msg/key-match? msg "b"))
     [(assoc state :last-action :blockers)
      (when-let [project (selected-project state)]
        (project-ask-cmd teamleader-agent (:id project)
-                        (format "What is blocking %s right now?" (:name project))
+                        (format "%s 现在被什么阻塞？" (:name project))
                         :blockers))]
 
-    (msg/key-match? msg "n")
+    (and (= :dashboard (:page state))
+         (msg/key-match? msg "n"))
     [(assoc state :last-action :next-step)
      (when-let [project (selected-project state)]
        (project-ask-cmd teamleader-agent (:id project)
-                        (format "What is the next step for %s?" (:name project))
+                        (format "%s 的下一步是什么？" (:name project))
                         :next-step))]
 
-    (msg/key-match? msg "r")
+    (and (= :dashboard (:page state))
+         (msg/key-match? msg "r"))
     [(assoc state :last-action :refresh-selected)
      (refresh-selected-cmd teamleader-agent state)]
 
-    (msg/key-match? msg "a")
+    (and (= :dashboard (:page state))
+         (msg/key-match? msg "a"))
     [(assoc state :last-action :refresh-all)
      (refresh-all-cmd teamleader-agent state)]
 

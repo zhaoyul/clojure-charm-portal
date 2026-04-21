@@ -8,13 +8,24 @@
 (defn- seed-project [p]
   (merge {:status :unknown
           :progress 0
-          :summary "No updates yet"
+          :summary "暂无更新"
           :risk nil
-          :next-step "Waiting for first poll"
+          :next-step "等待首次轮询"
           :last-updated nil
           :latest-question nil
           :latest-response nil}
          p))
+
+(defn- status-text [status]
+  (case status
+    :done "完成"
+    :review "评审中"
+    :running "进行中"
+    :planning "规划中"
+    :blocked "阻塞"
+    :error "错误"
+    :unknown "未知"
+    (name status)))
 
 (defrecord MockAgent [projects]
   TeamleaderAgent
@@ -33,45 +44,45 @@
                               (>= progress 45) :running
                               :else :planning)
                      summary (case status
-                               :done "Work completed and ready to ship"
-                               :review "Awaiting review and final verification"
-                               :running "Implementation is in progress"
-                               :planning "Planning and coordination in progress"
-                               "No updates yet")]
+                               :done "工作已完成，可交付"
+                               :review "等待评审与最终确认"
+                               :running "实现进行中"
+                               :planning "规划与协调进行中"
+                               "暂无更新")]
                  (assoc p
                         :status status
                         :progress progress
                         :summary summary
-                        :risk (when (= status :review) "Needs confirmation from reviewers")
+                        :risk (when (= status :review) "需要评审确认")
                         :next-step (case status
-                                     :done "Close task and notify stakeholders"
-                                     :review "Review feedback and finalize"
-                                     :running "Continue implementation"
-                                     :planning "Clarify scope and dependencies"
-                                     "Wait for first update")
+                                     :done "关闭任务并通知相关方"
+                                     :review "查看反馈并完成收尾"
+                                     :running "继续实施"
+                                     :planning "明确范围和依赖"
+                                     "等待首次更新")
                         :last-updated (java.util.Date.)))))
       (seed-project (get @projects project-id))))
   (ask [_ project-id prompt]
     (let [project (seed-project (get @projects project-id))
           reply (cond
                   (re-find #"(?i)progress" prompt)
-                  (format "%s is %d%% complete and currently %s."
+                  (format "%s 已完成 %d%%，当前状态为 %s。"
                           (:name project)
                           (:progress project)
-                          (name (:status project)))
+                          (status-text (:status project)))
 
                   (re-find #"(?i)block" prompt)
                   (if-let [risk (:risk project)]
-                    (str "Current blocker: " risk)
-                    "No blocker reported right now.")
+                    (str "当前阻塞：" risk)
+                    "目前没有报告阻塞。")
 
                   (re-find #"(?i)next" prompt)
-                  (str "Next step: " (:next-step project))
+                  (str "下一步：" (:next-step project))
 
                   :else
-                  (format "Status for %s: %s (%d%%)."
+                  (format "%s 的状态：%s（%d%%）。"
                           (:name project)
-                          (name (:status project))
+                          (status-text (:status project))
                           (:progress project)))]
       {:project-id project-id
        :prompt prompt

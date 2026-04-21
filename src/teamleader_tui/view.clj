@@ -7,7 +7,15 @@
        " "
        (format "%-18s" name)
        "  "
-       (format "%-10s" (clojure.core/name (or status :unknown)))
+       (format "%-10s" (case (or status :unknown)
+                           :done "完成"
+                           :blocked "阻塞"
+                           :error "错误"
+                           :running "进行中"
+                           :review "评审中"
+                           :planning "规划中"
+                           :unknown "未知"
+                           (clojure.core/name (or status :unknown))))
        "  "
        (format "%3s%%" (or progress 0))
        "  "
@@ -21,32 +29,40 @@
     (str/join
      "\n"
      (concat
-      [(str "Teamleader Monitor - " (count projects) " project(s)")
+      [(str "团队监控器 - " (count projects) " 个项目")
        ""
-       "j/k or arrows: move   Enter: detail   r: refresh   a: refresh all   q: quit"
+       "j/k 或方向键：移动   Enter：详情   r：刷新当前   a：刷新全部   q：退出"
        ""]
       (map-indexed (fn [idx p]
                      (status-line p (= idx selected)))
                    projects)
       [""]
       (when-let [err (:error state)]
-        [(str "Error: " err)])))))
+        [(str "错误：" err)])))))
 
 (defn render-detail [state]
   (if-let [p (model/selected-project state)]
     (str/join
      "\n"
-     [(str "Project: " (:name p))
-      (str "ID: " (:id p))
-      (str "Status: " (clojure.core/name (:status p)))
-      (str "Progress: " (or (:progress p) 0) "%")
-      (str "Summary: " (or (:summary p) ""))
-      (str "Risk: " (or (:risk p) "none"))
-      (str "Next step: " (or (:next-step p) ""))
+     [(str "项目：" (:name p))
+      (str "ID：" (:id p))
+      (str "状态：" (case (:status p)
+                  :done "完成"
+                  :blocked "阻塞"
+                  :error "错误"
+                  :running "进行中"
+                  :review "评审中"
+                  :planning "规划中"
+                  :unknown "未知"
+                  (clojure.core/name (:status p))))
+      (str "进度：" (or (:progress p) 0) "%")
+      (str "摘要：" (or (:summary p) ""))
+      (str "风险：" (or (:risk p) "无"))
+      (str "下一步：" (or (:next-step p) ""))
       ""
-      "p: ask progress   t: ask status   b: ask blockers   n: ask next step   esc: back"
+      "p：进度   t：状态   b：阻塞   n：下一步   esc：返回"
       ""])
-    "No project selected"))
+    "未选择项目"))
 
 (defn render [state]
   (case (:view state)
