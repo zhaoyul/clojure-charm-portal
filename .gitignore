@@ -1,0 +1,13 @@
+.cpcache/
+.clj-kondo/
+.lsp/
+.target/
+target/
+*.log
+.nrepl-port
+.cache/
+.idea/
+.vscode/
+.DS_Store
+out/
+classes/

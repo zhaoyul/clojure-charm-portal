@@ -1,0 +1,3 @@
+{:projects [{:id "proj-a" :name "Project A"}
+            {:id "proj-b" :name "Project B"}
+            {:id "proj-c" :name "Project C"}]}
