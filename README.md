@@ -1,26 +1,66 @@
 # teamleader-tui
 
-A Charm-based Clojure TUI for monitoring multiple projects and querying a teamleader agent.
+一个基于 Charm 的 Clojure TUI，用于监控多个项目并向团队负责人代理提问。
 
-## Run
+## 运行
+
+### 先决条件
+
+- 建议使用 JDK 17+
+- Clojure CLI（`clj`）
+
+### 本地启动
 
 ```bash
 clj -M:run
 ```
 
-## Controls
+### 在另一台机器上部署 / 运行
 
-- `j` / `k` or arrows: move selection
-- `Enter` / `t`: ask for status
-- `p`: ask for progress
-- `b`: ask about blockers
-- `n`: ask for next step
-- `r`: refresh selected project
-- `a`: refresh all projects
-- `?`: toggle expanded help
-- `q`: quit
+这个项目目前直接从源码运行，不需要单独的后端服务。
 
-## Notes
+1. 将仓库克隆到目标机器。
+2. 安装 JDK 和 Clojure CLI。
+3. 复制或编辑 `resources/projects.edn` 来定义你要监控的项目。
+4. 使用以下命令启动：
 
-- Uses `charm.clj` for the real terminal UI loop and rendering
-- Uses a mock agent by default; swap in your real LLM-backed teamleader agent in `teamleader-tui.agent`
+   ```bash
+   clj -M:run
+   ```
+
+### Windows 说明
+
+- 建议使用 Windows Terminal 或 PowerShell 7。
+- 如果终端渲染看起来不正常，可以尝试更新的终端或 WSL。
+
+## 操作
+
+- `j` / `k` 或方向键：在仪表盘中移动选择
+- `Enter` / `t`：询问所选项目的状态
+- `p`：询问进度
+- `b`：询问阻塞
+- `n`：询问下一步
+- `r`：刷新所选项目
+- `a`：刷新全部项目
+- `Tab`：切换页面
+- `Esc`：返回仪表盘
+- 在“云端提问”页面：
+  - 输入任意问题
+  - `Enter` 将其提交到云端调度器
+  - `Ctrl+U` 清空输入行
+- `PgUp` / `PgDn` 或 `Ctrl+U` / `Ctrl+D`：滚动仪表盘详情
+- `?`：切换展开帮助
+- `q`：退出
+
+## 页面
+
+- **仪表盘**：项目列表 + 实时详情
+- **云端提问**：可输入自由问题并提交给调度器
+- **云端任务**：已提交请求及其传递状态
+- **远端回答**：云端调度器返回的远端模型回答
+
+## 说明
+
+- 使用 `charm.clj` 作为真实的终端 UI 循环和渲染层
+- 默认使用模拟代理；你可以在 `teamleader-tui.agent` 中替换为真实的 LLM 团队负责人代理
+- 目前云端调度器仍是本地模拟，但事件流已经和远端调度器 / LLM 服务保持一致
