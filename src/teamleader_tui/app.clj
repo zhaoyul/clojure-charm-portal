@@ -345,6 +345,32 @@
             (style/render subtitle-style (page-label page))))
         pages)))
 
+(defn- help-hint-line [state]
+  (case (:page state)
+    :dashboard "j/k 或方向键 移动 • Enter/t 询问状态 • p 进度 • b 阻塞 • n 下一步 • r 刷新所选 • a 刷新全部 • Tab 切页 • ? 帮助 • q 退出"
+    :ask "输入问题后按 Enter 提交 • Ctrl+U 清空输入 • Esc 返回仪表盘 • Tab 切页 • ? 帮助 • q 退出"
+    :jobs "查看云端请求队列 • Tab 切页 • Esc 返回仪表盘 • ? 帮助 • q 退出"
+    :answers "查看远端回答 • Tab 切页 • Esc 返回仪表盘 • ? 帮助 • q 退出"
+    "Tab 切页 • Esc 返回仪表盘 • ? 帮助 • q 退出"))
+
+(defn- footer-bar [state]
+  (let [projects (ordered-projects state)
+        selected (selected-project state)
+        left (style/render subtitle-style (str "页面：" (page-label (:page state))))
+        center (page-tabs state)
+        right (style/render subtitle-style
+                            (format "%d 个项目 | 当前选中：%s"
+                                    (count projects)
+                                    (or (:name selected) "无")))
+        width (max 60 (:term-width state))
+        left-w (min 18 (max 10 (w/string-width left)))
+        right-w (min 22 (max 12 (w/string-width right)))
+        center-w (max 10 (- width left-w right-w 4))
+        left (w/pad-right (w/truncate left left-w) left-w)
+        center (w/pad-right (w/truncate center center-w) center-w)
+        right (w/pad-right (w/truncate right right-w) right-w)]
+    (str left "  " center "  " right)))
+
 (defn- dashboard-view [state]
   (if (wide-layout? (:term-width state))
     (let [left (item-list/list-view (:project-list state))
@@ -480,31 +506,48 @@
     :answers (answers-view state)
     (dashboard-view state)))
 
-(defn- count-lines [s]
-  (count (str/split-lines (str s))))
+(defn- split-view-lines [s]
+  (str/split-lines (str s)))
 
-(defn view [state]
+(defn- footer-lines [state]
   (let [help-view (if (:show-full-help? state)
                     (str "\n" (style/render title-style "键盘快捷键") "\n"
                          (help/full-help-view (:help state)))
-                    (help/short-help-view (:help state)))
-        body (main-body state)
-        footer (str (page-tabs state)
-                    "\n"
-                    help-view)
-        used-lines (+ (count-lines (summary-line state))
-                       2
-                       (count-lines body)
-                       2
-                       (count-lines footer))
-        padding-lines (max 0 (- (:term-height state) used-lines))]
-    (str (summary-line state)
-         "\n\n"
-         body
-         (when (pos? padding-lines)
-           (str "\n" (str/join "\n" (repeat padding-lines ""))))
-         "\n\n"
-         footer)))
+                    (help/short-help-view (:help state)))]
+    (vec (concat [(footer-bar state)
+                  (style/render subtitle-style (help-hint-line state))]
+                 (split-view-lines help-view)))))
+
+(defn- render-screen [state]
+  (let [height (max 1 (:term-height state))
+        summary-line (first (split-view-lines (summary-line state)))
+        body-lines (split-view-lines (main-body state))
+        footer-lines (footer-lines state)
+        footer-height (count footer-lines)
+        footer-start (max 2 (- height footer-height))
+        body-limit (max 0 (- footer-start 2))
+        body-chunk (take body-limit body-lines)
+        base (vec (repeat height ""))
+        base (assoc base 0 summary-line)
+        base (assoc base 1 "")
+        base (reduce-kv (fn [v idx line]
+                          (let [pos (+ 2 idx)]
+                            (if (< pos height)
+                              (assoc v pos line)
+                              v)))
+                        base
+                        (vec body-chunk))
+        base (reduce-kv (fn [v idx line]
+                          (let [pos (+ footer-start idx)]
+                            (if (< pos height)
+                              (assoc v pos line)
+                              v)))
+                        base
+                        (vec footer-lines))]
+    (str/join "\n" base)))
+
+(defn view [state]
+  (render-screen state))
 
 (defn- on-project-updated [teamleader-agent state {:keys [project-id payload]}]
   (let [project (merge (get-in state [:projects project-id] {:id project-id}) payload)

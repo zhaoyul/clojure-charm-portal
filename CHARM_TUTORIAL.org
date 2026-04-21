@@ -1,0 +1,648 @@
+#+TITLE: Charm Clojure TUI 教程
+#+AUTHOR: pi
+#+LANGUAGE: zh
+
+* 简介
+
+Charm.clj 是一个用于构建终端用户界面, 即 TUI, 的 Clojure 库. 它把应用拆成三个核心部分: 状态, 事件更新, 和视图渲染. 这种结构很适合做监控面板, 列表导航, 表单输入, 日志查看, 和命令式交互工具.
+
+本教程会从零讲解 Charm 的基本思路, 常见组件, 布局方式, 输入处理, 命令执行, 样式, 以及一个完整的示例. 你可以把它当作入门手册, 也可以直接参考本项目里的实现方式.
+
+* 适合什么场景
+
+Charm 适合这些场景:
+
+- 需要在终端中显示多行信息.
+- 需要键盘驱动的交互.
+- 需要列表选择, 详情面板, 帮助栏等经典 TUI 结构.
+- 需要把异步任务结果更新到界面上.
+- 需要快速做一个不用浏览器的可视化工具.
+
+不太适合这些场景:
+
+- 需要复杂鼠标交互.
+- 需要非常精细的图形排版.
+- 需要 Web UI 那种自由布局和动画.
+
+* 核心概念
+
+Charm 的思路可以概括成三件事:
+
+1. State, 应用状态.
+2. Update, 把输入消息转换成新状态和副作用命令.
+3. View, 根据状态渲染字符串.
+
+你可以把它理解成一个函数式的事件循环.
+
+** State
+
+State 是一个普通的 Clojure map. 它存储界面需要的一切数据, 比如:
+
+- 当前选中的条目.
+- 窗口宽高.
+- 项目列表.
+- 最近的事件.
+- 是否展开帮助.
+
+例如:
+
+#+begin_src clojure
+{:selected-idx 0
+ :term-width 120
+ :term-height 32
+ :projects {}
+ :order []
+ :show-full-help? false
+ :events []}
+#+end_src
+
+** Update
+
+Update 函数接收当前 state 和一个 message, 返回一个二元组:
+
+- 新 state.
+- 一个 command, 或 nil.
+
+command 通常用于异步任务, 定时刷新, 或退出程序.
+
+例如:
+
+#+begin_src clojure
+(defn update-fn [state msg]
+  (cond
+    (msg/key-match? msg "q")
+    [state program/quit-cmd]
+
+    (msg/window-size? msg)
+    [(assoc state :term-width (:width msg)
+                  :term-height (:height msg))
+     nil]
+
+    :else
+    [state nil]))
+#+end_src
+
+** View
+
+View 函数只做一件事, 把 state 转成要显示的文本:
+
+#+begin_src clojure
+(defn view [state]
+  (str "hello"))
+#+end_src
+
+在 Charm 里, 视图不是 DOM, 不是组件树, 而是一段最终会输出到终端的字符串.
+
+* 安装和依赖
+
+Charm 是一个 Clojure 库, 所以你需要:
+
+- JDK 17 或更高版本.
+- Clojure CLI, 即 ~clj~.
+
+如果你在 ~deps.edn~ 中使用它, 通常像这样:
+
+#+begin_src clojure
+{:deps {de.timokramer/charm.clj {:mvn/version "0.2.71"}}}
+#+end_src
+
+然后通过别名启动:
+
+#+begin_src bash
+clj -M:run
+#+end_src
+
+* 最小可运行示例
+
+下面是一个最小的 Charm TUI 程序结构, 重点是理解 shape, 不是追求完整功能.
+
+#+begin_src clojure
+(ns demo.core
+  (:require [charm.program :as program]
+            [charm.message :as msg]))
+
+(defn init-state []
+  {:counter 0
+   :quit? false})
+
+(defn view [state]
+  (str "Counter: " (:counter state) "\n"
+       "Press + to increment, q to quit."))
+
+(defn update-fn [state message]
+  (cond
+    (msg/key-match? message "q")
+    [state program/quit-cmd]
+
+    (msg/key-match? message "+")
+    [(update state :counter inc) nil]
+
+    :else
+    [state nil]))
+
+(defn -main [& _args]
+  (program/run {:init (fn [] [(init-state) nil])
+                :update update-fn
+                :view view
+                :alt-screen true
+                :hide-cursor true
+                :fps 30}))
+#+end_src
+
+这个例子体现了 Charm 的关键模式:
+
+- ~init~ 提供初始状态.
+- ~update~ 响应输入和内部消息.
+- ~view~ 输出当前界面.
+- ~program/run~ 启动事件循环.
+
+* program.run 的工作方式
+
+~program/run~ 一般负责这些事情:
+
+- 初始化状态.
+- 进入终端事件循环.
+- 监听键盘输入和窗口变化.
+- 调用 update 函数更新状态.
+- 调用 view 函数刷新屏幕.
+
+常用配置项包括:
+
+- ~:init~, 初始状态和可选首个命令.
+- ~:update~, 消息处理函数.
+- ~:view~, 渲染函数.
+- ~:alt-screen~, 是否使用 alternate screen.
+- ~:hide-cursor~, 是否隐藏光标.
+- ~:fps~, 刷新频率.
+
+例如:
+
+#+begin_src clojure
+(program/run {:init init-fn
+              :update update-fn
+              :view view
+              :alt-screen true
+              :hide-cursor true
+              :fps 30})
+#+end_src
+
+* message 处理
+
+Charm 的 message 通常是一个 map. 常见消息类型包括:
+
+- 键盘按键.
+- 窗口大小变化.
+- 你自己通过 command 发回来的应用事件.
+
+** 按键判断
+
+你可以用 ~msg/key-match?~ 判断消息是否匹配某个键:
+
+#+begin_src clojure
+(msg/key-match? message "q")
+(msg/key-match? message :enter)
+(msg/key-match? message :up)
+#+end_src
+
+这让你很容易实现 Vim 风格, 方向键风格, 或快捷键风格的交互.
+
+** 窗口尺寸
+
+终端大小变化通常要重新计算布局:
+
+#+begin_src clojure
+(msg/window-size? message)
+#+end_src
+
+收到窗口变化后, 你通常要更新 ~:term-width~ 和 ~:term-height~, 然后重建列表或者重新排版.
+
+* command 和异步任务
+
+Charm 的一个强项是把耗时任务放进 command 中执行, 然后把结果作为新消息返回.
+
+** 为什么需要 command
+
+如果你在 update 里直接执行耗时请求, 界面会卡住. 更好的方式是:
+
+1. update 返回 command.
+2. command 在后台执行.
+3. command 结束后发回一个消息.
+4. update 再根据这个消息更新 state.
+
+** 直接退出
+
+程序退出可以返回 ~program/quit-cmd~.
+
+#+begin_src clojure
+[(assoc state :last-action :quit) program/quit-cmd]
+#+end_src
+
+** 自定义 command
+
+你可以用 ~program/cmd~ 包裹一个函数:
+
+#+begin_src clojure
+(program/cmd
+ (fn []
+   {:type :loaded
+    :payload (fetch-data)}))
+#+end_src
+
+这意味着函数执行结束后, 会把返回的消息交回给 update.
+
+** 批量 command
+
+如果你想同时刷新多个项目, 可以把多个 command 合成批量执行.
+
+#+begin_src clojure
+(apply program/batch
+       (map some-cmd xs))
+#+end_src
+
+* 列表组件
+
+Charm 常见的交互之一就是列表选择. 本项目里用到了 ~charm.components.list~.
+
+** 常用思路
+
+1. 把业务数据映射成列表 item.
+2. 把 item-list 组件放到 state 里.
+3. 渲染时调用 ~list-view~.
+4. update 时把按键消息交给 ~list-update~.
+
+** item 结构
+
+一般每个 item 至少有两个字段:
+
+- ~:title~, 显示文本.
+- ~:data~, 业务标识.
+
+示例:
+
+#+begin_src clojure
+{:title "✓ Project A  80%  Implementation is in progress"
+ :data "proj-a"}
+#+end_src
+
+** 创建列表
+
+#+begin_src clojure
+(item-list/item-list items
+                     :height 10
+                     :width 40
+                     :cursor 0
+                     :cursor-prefix "> "
+                     :item-prefix "  ")
+#+end_src
+
+** 渲染列表
+
+#+begin_src clojure
+(item-list/list-view (:project-list state))
+#+end_src
+
+** 处理列表消息
+
+#+begin_src clojure
+(let [[new-list cmd] (item-list/list-update (:project-list state) msg)]
+  [(assoc state :project-list new-list) cmd])
+#+end_src
+
+这是一种很标准的模式, 把组件内部状态和应用状态分离开.
+
+* 帮助面板
+
+Charm 提供了帮助组件, 适合展示快捷键说明.
+
+典型做法是先定义键位对:
+
+#+begin_src clojure
+(def help-bindings
+  (help/from-pairs
+   "j/k" "move"
+   "Enter/t" "ask status"
+   "q" "quit"))
+#+end_src
+
+然后在界面里渲染短帮助或完整帮助:
+
+#+begin_src clojure
+(help/short-help-view help)
+(help/full-help-view help)
+#+end_src
+
+如果你需要一个可展开的帮助区, 就在 state 里维护一个布尔值, 比如 ~:show-full-help?~.
+
+* 样式系统
+
+Charm 通过样式对象给文本加颜色, 边框和排版效果.
+
+** 文本样式
+
+#+begin_src clojure
+(require '[charm.style.core :as style])
+
+(def title-style
+  (style/style :fg style/cyan :bold true))
+
+(style/render title-style "Title")
+#+end_src
+
+** 颜色和属性
+
+常见属性包括:
+
+- ~:fg~, 前景色.
+- ~:bg~, 背景色.
+- ~:bold~, 加粗.
+- ~:italic~, 斜体.
+- ~:underline~, 下划线.
+
+** 边框和容器
+
+你可以用边框样式包裹一段内容:
+
+#+begin_src clojure
+(require '[charm.style.border :as border])
+
+(def panel-style
+  (style/style :border border/rounded
+               :border-fg 240
+               :padding [0 1]
+               :width 40))
+
+(style/render panel-style "hello")
+#+end_src
+
+* 布局
+
+Charm 自己不会帮你做复杂布局, 通常要你把字符串拼出来. 所以布局基本靠你自己控制宽度和换行.
+
+** 常见布局
+
+- 左侧列表, 右侧详情.
+- 顶部标题, 中间内容, 底部帮助.
+- 单列日志视图.
+
+** 两栏布局
+
+你可以把左右两个块都渲染成字符串, 再按行合并.
+
+#+begin_src clojure
+(defn two-columns [left right left-width height]
+  (let [left-lines (clojure.string/split-lines left)
+        right-lines (clojure.string/split-lines right)
+        row (fn [i]
+              (str (charm.ansi.width/pad-right (nth left-lines i "") left-width)
+                   "  "
+                   (nth right-lines i "")))]
+    (clojure.string/join "\n" (map row (range height)))))
+#+end_src
+
+这种方式简单直接, 对终端程序很实用.
+
+** 宽度控制
+
+如果你要防止文本撑破布局, 可以做截断:
+
+#+begin_src clojure
+(defn truncate [s n]
+  (let [s (str s)]
+    (if (<= (count s) n)
+      s
+      (str (subs s 0 (max 0 (dec n))) "…"))))
+#+end_src
+
+* 异步刷新模式
+
+本项目里有一个很典型的异步模式, 适合监控类 TUI.
+
+流程如下:
+
+1. 选择某个项目.
+2. 按快捷键触发刷新.
+3. ~update~ 返回一个 ~program/cmd~.
+4. command 调用外部 agent 或 API.
+5. 返回 ~{:type :project-updated ...}~ 消息.
+6. ~update~ 收到消息后更新 state.
+7. 再安排下一次定时刷新.
+
+这比在主线程里直接请求外部服务更顺滑.
+
+** 示例
+
+#+begin_src clojure
+(defn- project-refresh-cmd [agent project-id delay-ms]
+  (program/cmd
+   (fn []
+     (when (pos? delay-ms)
+       (Thread/sleep delay-ms))
+     {:type :project-updated
+      :project-id project-id
+      :payload (fetch-status agent project-id)})))
+#+end_src
+
+* 输入设计建议
+
+做 TUI 时, 快捷键设计要简单, 记忆成本要低.
+
+建议:
+
+- 常用操作用单键.
+- 危险操作用确认流程.
+- 列表导航兼容方向键和 Vim 键.
+- 帮助面板始终可查看.
+
+本项目里就是这种风格:
+
+- ~j~ / ~k~ 或方向键移动.
+- ~Enter~ 或 ~t~ 查看状态.
+- ~p~ 查看进度.
+- ~b~ 查看阻塞.
+- ~n~ 查看下一步.
+- ~r~ 刷新当前项.
+- ~a~ 刷新全部.
+- ~?~ 展开帮助.
+- ~q~ 退出.
+
+* 在本项目中的应用
+
+如果你看这个仓库, Charm 的典型用法已经很完整了:
+
+- ~teamleader-tui.app~ 负责核心状态和界面.
+- ~teamleader-tui.core~ 负责入口.
+- ~teamleader-tui.agent~ 负责模拟或真实数据源.
+- ~teamleader-tui.storage~ 负责读取项目配置.
+
+这是很好的分层方式.
+
+** 建议的职责划分
+
+- app: 状态, update, view.
+- agent: 外部数据源适配.
+- storage: 本地文件读写.
+- core: main 入口.
+
+* 常见坑
+
+** 1. View 里做了太多逻辑
+
+尽量不要在 view 里请求数据, 修改状态, 或做副作用. view 应该尽量纯.
+
+** 2. Update 太复杂
+
+如果 update 很长, 可以拆成多个辅助函数, 比如:
+
+- ~on-project-updated~
+- ~on-project-asked~
+- ~on-list-message~
+
+** 3. 忽略窗口尺寸变化
+
+终端大小一变, 布局容易乱. 记得处理 window-size 消息.
+
+** 4. 文本过长
+
+终端很窄时, 长文本会撑坏排版. 需要截断, 换行, 或重新计算宽度.
+
+** 5. 异步任务阻塞主线程
+
+耗时请求尽量放进 command 里.
+
+* 调试方法
+
+** 打印状态
+
+你可以临时在 update 里打印某些值, 但不要长期依赖 stdout, 因为终端 UI 会被打乱.
+
+** 缩小到最小例子
+
+当界面异常时, 先去掉复杂布局, 只保留标题和一个计数器.
+
+** 逐步添加组件
+
+推荐顺序:
+
+1. 纯文本视图.
+2. 键盘输入.
+3. 列表.
+4. 帮助.
+5. 异步 command.
+6. 样式和边框.
+
+* 适合的项目结构
+
+一个比较清晰的 Charm 项目结构可以是:
+
+#+begin_src text
+src/
+  app.clj
+  core.clj
+  view.clj
+  update.clj
+  storage.clj
+  agent.clj
+resources/
+  projects.edn
+#+end_src
+
+如果项目更大, 还可以拆出:
+
+- layout.
+- widgets.
+- theme.
+- commands.
+
+* 完整示例骨架
+
+下面给出一个更接近真实项目的骨架, 可以直接作为入门模板.
+
+#+begin_src clojure
+(ns demo.app
+  (:require [charm.program :as program]
+            [charm.message :as msg]
+            [charm.components.list :as item-list]
+            [charm.components.help :as help]
+            [charm.style.core :as style]
+            [charm.style.border :as border]
+            [clojure.string :as str]))
+
+(def help-bindings
+  (help/from-pairs "j/k" "move" "q" "quit"))
+
+(defn init-state []
+  {:items []
+   :selected-idx 0
+   :term-width 120
+   :term-height 32
+   :show-full-help? false
+   :help (help/help help-bindings :width 80)})
+
+(defn view [state]
+  (let [title (style/render (style/style :fg style/cyan :bold true) "Demo")
+        body (str "Selected: " (:selected-idx state))]
+    (str title "\n" body)))
+
+(defn update-fn [state message]
+  (cond
+    (msg/key-match? message "q")
+    [state program/quit-cmd]
+
+    (msg/window-size? message)
+    [(assoc state :term-width (:width message)
+                  :term-height (:height message))
+     nil]
+
+    :else
+    [state nil]))
+
+(defn -main [& _args]
+  (program/run {:init (fn [] [(init-state) nil])
+                :update update-fn
+                :view view
+                :alt-screen true
+                :hide-cursor true
+                :fps 30}))
+#+end_src
+
+* Windows 兼容性建议
+
+Charm 是基于终端的, 所以在 Windows 上通常可以工作, 但建议使用:
+
+- Windows Terminal.
+- PowerShell 7.
+- VS Code 集成终端.
+
+如果你遇到渲染异常, 先检查:
+
+- 字体是否支持常用符号.
+- 终端是否支持 ANSI.
+- 是否使用了较旧的 cmd.exe.
+
+* 实战建议
+
+如果你要做一个像本项目这样的监控 TUI, 可以按这个顺序开发:
+
+1. 先做数据模型.
+2. 再做列表组件.
+3. 再做详情面板.
+4. 再接异步刷新.
+5. 最后补帮助和样式.
+
+这样最容易保持代码清晰.
+
+* 总结
+
+Charm 的核心思想很简单:
+
+- state 存数据.
+- update 处理事件和命令.
+- view 负责渲染.
+- command 负责异步和副作用.
+
+一旦你接受了这个模型, 终端程序也可以写得很优雅, 很模块化, 也很容易测试.
+
+如果你愿意, 我还可以继续给你补两份内容:
+
+- 一个更短的 Charm 快速上手版.
+- 一个结合本项目代码的逐行讲解版.
